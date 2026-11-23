@@ -1,0 +1,32 @@
+# One-command local or single-server deployment:  docker compose up --build
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: matchy
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/matchy
+      APP_SECRET: ${APP_SECRET:-please-change-this-secret-before-a-real-event}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-facilitator@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-matchy-matchy}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    restart: unless-stopped
+
+volumes:
+  pgdata:

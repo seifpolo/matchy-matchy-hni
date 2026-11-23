@@ -1,0 +1,14 @@
+node_modules
+dist
+dist-server
+screenshots
+.env
+.env.*
+!.env.example
+*.log
+
+# Local database configuration
+pg_hba.conf
+
+# Local backup files
+Dockerfile.backup

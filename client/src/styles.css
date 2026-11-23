@@ -1,0 +1,47 @@
+@import '@fontsource-variable/bricolage-grotesque';
+@import '@fontsource-variable/figtree';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { -webkit-text-size-adjust: 100%; }
+  body { @apply font-body text-ink bg-mist antialiased; overflow-x: hidden; }
+  h1, h2, h3 { @apply font-display; letter-spacing: -0.02em; }
+  :focus-visible { outline: 3px solid #FFD166; outline-offset: 3px; border-radius: 10px; }
+  button { -webkit-tap-highlight-color: transparent; }
+}
+
+@layer components {
+  /* The sticker: thick ink outline + hard offset shadow. Used for the shape card and primary buttons. */
+  .sticker { @apply bg-paper border-[3px] border-ink rounded-[28px] shadow-sticker; }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 font-display font-bold rounded-2xl border-[3px] border-ink
+      px-5 py-3 text-lg shadow-sticker-sm transition-[transform,box-shadow] duration-100 select-none
+      active:translate-x-[3px] active:translate-y-[3px] active:shadow-none
+      disabled:opacity-50 disabled:active:translate-x-0 disabled:active:translate-y-0 disabled:active:shadow-sticker-sm;
+  }
+  .btn-primary { @apply btn bg-sun text-ink; }
+  .btn-go { @apply btn bg-mint text-ink; }
+  .btn-grape { @apply btn bg-grape text-white; }
+  .btn-plain { @apply btn bg-paper text-ink; }
+  .btn-danger { @apply btn bg-bubble text-ink; }
+  .btn-sm { @apply px-3 py-1.5 text-sm rounded-xl shadow-none border-2; }
+  .field {
+    @apply w-full rounded-2xl border-[3px] border-ink bg-paper px-4 py-3 text-lg font-semibold text-ink
+      placeholder:text-ink-faint placeholder:font-normal focus:outline-none focus:ring-4 focus:ring-sun;
+  }
+  .panel { @apply bg-paper rounded-2xl border-2 border-ink/10; }
+}
+
+@keyframes wobble { 0%,100% { transform: rotate(-2deg) } 50% { transform: rotate(2deg) } }
+@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgba(255,95,162,.7) } 100% { box-shadow: 0 0 0 18px rgba(255,95,162,0) } }
+@keyframes shake { 0%,100% { transform: translateX(0) } 20%,60% { transform: translateX(-8px) } 40%,80% { transform: translateX(8px) } }
+.animate-wobble { animation: wobble 2.4s ease-in-out infinite; }
+.animate-pulse-ring { animation: pulse-ring 1.2s ease-out infinite; }
+.animate-shake { animation: shake .4s ease-in-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+}
