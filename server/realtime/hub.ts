@@ -16,6 +16,9 @@ export class RealtimeHub implements Broadcaster {
   io: Server;
   private adminTimers = new Map<string, NodeJS.Timeout>();
   private conns = new Map<string, number>();
+  /** True when sockets are spread over several server instances (Redis adapter attached). */
+  multiInstance = false;
+  private redisClients: { quit(): Promise<unknown> }[] = [];
 
   constructor(http: HttpServer, private game: GameService, private auth: AdminAuth) {
     this.io = new Server(http, {
@@ -29,6 +32,22 @@ export class RealtimeHub implements Broadcaster {
       console.error('[socket]', e.message);
       socket.disconnect(true);
     }));
+  }
+
+  /**
+   * Share real-time messages between server instances through Redis (needed on Vercel, where
+   * phones of the same game may be connected to different instances). Not used on Railway.
+   */
+  async useRedis(url: string) {
+    const [{ createClient }, { createAdapter }] = await Promise.all([import('redis'), import('@socket.io/redis-adapter')]);
+    const pub = createClient({ url });
+    const sub = pub.duplicate();
+    pub.on('error', (e) => console.error('[redis]', e.message));
+    sub.on('error', (e) => console.error('[redis]', e.message));
+    await Promise.all([pub.connect(), sub.connect()]);
+    this.io.adapter(createAdapter(pub, sub));
+    this.redisClients = [pub, sub];
+    this.multiInstance = true;
   }
 
   private async onConnection(socket: Socket) {
@@ -46,10 +65,16 @@ export class RealtimeHub implements Broadcaster {
         const s = await this.game.participantState(p.id).catch(() => null);
         if (s) socket.emit('state', s);
       });
-      socket.on('disconnect', () => {
+      socket.on('disconnect', async () => {
         const n = (this.conns.get(p.id) ?? 1) - 1;
-        if (n <= 0) { this.conns.delete(p.id); this.game.setConnected(p.id, false).catch(() => {}); }
-        else this.conns.set(p.id, n);
+        if (n > 0) { this.conns.set(p.id, n); return; }
+        this.conns.delete(p.id);
+        if (this.multiInstance) {
+          // The same phone (another tab) may still be connected to a different instance.
+          const still = await this.io.in(room.p(p.id)).fetchSockets().catch(() => []);
+          if (still.length) return;
+        }
+        this.game.setConnected(p.id, false).catch(() => {});
       });
       return;
     }
@@ -72,10 +97,15 @@ export class RealtimeHub implements Broadcaster {
     if (this.adminTimers.has(sessionId)) return;
     this.adminTimers.set(sessionId, setTimeout(async () => {
       this.adminTimers.delete(sessionId);
-      if (!(this.io.sockets.adapter.rooms.get(room.a(sessionId))?.size)) return;
+      // With several instances the facilitator may be connected elsewhere, so always publish.
+      if (!this.multiInstance && !(this.io.sockets.adapter.rooms.get(room.a(sessionId))?.size)) return;
       try { this.io.to(room.a(sessionId)).emit('admin:state', await this.game.adminSnapshot(sessionId)); } catch { /* session deleted */ }
     }, 250));
   }
 
-  close() { for (const t of this.adminTimers.values()) clearTimeout(t); this.io.close(); }
+  close() {
+    for (const t of this.adminTimers.values()) clearTimeout(t);
+    this.io.close();
+    for (const c of this.redisClients) c.quit().catch(() => {});
+  }
 }

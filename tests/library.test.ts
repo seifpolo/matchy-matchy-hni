@@ -8,11 +8,12 @@ describe('shape library', () => {
   it('built-in library is valid and strictly one-to-one', () => {
     const pairs = validateLibrary();
     expect(pairs.length).toBe(LIBRARY.length);
-    expect(pairs.length).toBeGreaterThanOrEqual(150);
+    // A 100-player game needs 50 pair types for one player per side.
+    expect(pairs.length).toBeGreaterThanOrEqual(55);
     const ids = pairs.flatMap((p) => [p.a.id, p.b.id]);
     expect(new Set(ids).size).toBe(ids.length);
-    // Each category from the brief is represented.
-    expect(new Set(pairs.map((p) => p.category)).size).toBe(12);
+    // Every active category is represented.
+    expect(new Set(pairs.map((p) => p.category)).size).toBe(9);
   });
 
   it('correct pairing is symmetric: Lock↔Key, Key↔Lock', () => {
@@ -21,9 +22,16 @@ describe('shape library', () => {
     for (const p of pairs) { partner.set(p.a.id, p.b.id); partner.set(p.b.id, p.a.id); }
     expect(partner.get('lock')).toBe('key');
     expect(partner.get('key')).toBe('lock');
-    expect(partner.get('burger')).toBe('fries');
-    expect(partner.get('flower')).toBe('bee');
+    expect(partner.get('dog')).toBe('bone');
+    expect(partner.get('umbrella')).toBe('rain');
     for (const [a, b] of partner) expect(partner.get(b)).toBe(a);
+  });
+
+  it('v2: every shape has its own clear icon, and no icon is used twice', () => {
+    const pairs = validateLibrary();
+    const icons = pairs.flatMap((p) => [p.a.icon, p.b.icon]);
+    expect(icons.every((i) => typeof i === 'string' && i.length > 0 && !i.includes('#'))).toBe(true);
+    expect(new Set(icons).size).toBe(icons.length);
   });
 
   it('normalises names so spelling/case variants collide', () => {

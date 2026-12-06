@@ -7,13 +7,16 @@ import {
   type ActiveAssignment, type Choice, type PlannerPair, type PlannerState, type PlayerHistory, type Side,
 } from './assign.js';
 import {
-  GameError, nullBroadcaster, type Broadcaster, type LeaderEntry, type MatchResult, type ParticipantState,
+  GameError, nullBroadcaster, type Broadcaster, type HintResult, type LeaderEntry, type MatchResult, type ParticipantState,
   type PublicSession, type SessionSettings, type SessionStatus,
 } from './types.js';
 import { hmacToken, isWellFormedCode, normalizeCode, randomCode, sha256 } from '../security/codes.js';
 import { RateLimiter } from '../security/rateLimit.js';
 import { CATEGORIES } from '../shapes/library.js';
-import { cleanDisplayName, normalizeShapeId, pairIdFor } from '../shapes/validate.js';
+import { photoUrl as signPhotoUrl, processPhoto } from '../photos.js';
+import { cleanDisplayName, normalizeShapeId, pairIdFor, validateLibrary } from '../shapes/validate.js';
+
+const CURRENT_PAIR_IDS = new Set(validateLibrary().map((p) => p.id));
 
 export const PARTICIPANT_CODE_LEN = 5;
 export const JOIN_CODE_LEN = 6;
@@ -60,7 +63,9 @@ export class GameService {
   bus: Broadcaster;
   readonly cfg: typeof defaultConfig;
   private lock = new KeyedMutex();
-  private timers = new Map<string, number>(); // running sessionId -> endsAt
+  private timers = new Map<string, number>(); // running sessionId -> endsAt (refreshed from the DB)
+  private timersSyncedAt = 0;
+  private photosSweptAt = 0;
   private warned = new Set<string>();
   private finishing = new Set<string>();
   readonly matchLimiter: RateLimiter;
@@ -121,13 +126,14 @@ export class GameService {
   /** Deterministic ranking: score desc → earliest time reaching that score → stable participant id. */
   async leaderboard(q: Tx | Db, sessionId: string, opts: { withCodes?: boolean } = {}): Promise<LeaderEntry[]> {
     const r = await q.query(
-      `SELECT id, display_name, code, score, matches_count, COALESCE(last_score_at, joined_at) AS reached_at, final_rank
+      `SELECT id, display_name, code, score, matches_count, COALESCE(last_score_at, joined_at) AS reached_at, final_rank, photo_version
          FROM participants WHERE session_id=$1 AND status='active'
         ORDER BY score DESC, COALESCE(last_score_at, joined_at) ASC, id ASC`, [sessionId]);
     return r.rows.map((row, i) => ({
       rank: row.final_rank ?? i + 1, participantId: row.id, name: row.display_name,
       ...(opts.withCodes ? { code: row.code } : {}),
       score: row.score, matches: row.matches_count, reachedAt: ms(row.reached_at)!,
+      photoUrl: this.photoUrlFor(row.id, row.photo_version),
     })).sort((a, b) => a.rank - b.rank);
   }
 
@@ -282,6 +288,9 @@ export class GameService {
       const r = await tx.query("UPDATE participants SET status='removed', connected=false WHERE id=$1 AND session_id=$2 AND status='active' RETURNING display_name", [pid, sessionId]);
       if (!r.rowCount) throw new GameError('not_found', 'Participant not found.', 404);
       await tx.query(`UPDATE shape_assignments SET status='released', completed_at=$2, reason='removed' WHERE participant_id=$1 AND status='active'`, [pid, new Date(this.now())]);
+      // Privacy: a removed player's photo is deleted immediately.
+      await tx.query('DELETE FROM participant_photos WHERE participant_id=$1', [pid]);
+      await tx.query('UPDATE participants SET photo_version=0 WHERE id=$1', [pid]);
       await this.log(tx, sessionId, 'removed', { participantId: pid, name: r.rows[0].display_name });
     });
     this.bus.participantEvent(pid, 'removed', { message: 'You were removed from this game by the facilitator.' });
@@ -352,7 +361,7 @@ export class GameService {
       const players = (await tx.query("SELECT id FROM participants WHERE session_id=$1 AND status='active'", [s.id])).rows.map((r) => r.id as string);
       if (players.length < 2) throw new GameError('not_enough_players', 'At least 2 players need to join before starting.');
       const now = this.now();
-      await tx.query(`UPDATE game_sessions SET status='running', started_at=$2, ends_at=$3 WHERE id=$1`,
+      await tx.query(`UPDATE game_sessions SET status='running', started_at=$2, ends_at=$3, last_warning_ms=NULL WHERE id=$1`,
         [s.id, new Date(now), new Date(now + s.duration_ms)]);
       const state = await this.loadPlanner(tx, { ...s, status: 'running' });
       if (!state.pairs.length) throw new GameError('no_pairs', 'No shape pairs are enabled for the selected categories.');
@@ -435,7 +444,7 @@ export class GameService {
       await tx.query('DELETE FROM shape_assignments WHERE session_id=$1', [s.id]);
       await tx.query(`UPDATE participants SET score=0, matches_count=0, last_score_at=NULL, final_rank=NULL WHERE session_id=$1`, [s.id]);
       await tx.query(`UPDATE game_sessions SET status='lobby', started_at=NULL, ends_at=NULL, paused_at=NULL, paused_remaining_ms=NULL,
-                      total_paused_ms=0, finished_at=NULL, finish_reason=NULL, total_matches=0 WHERE id=$1`, [s.id]);
+                      total_paused_ms=0, finished_at=NULL, finish_reason=NULL, total_matches=0, last_warning_ms=NULL WHERE id=$1`, [s.id]);
       await this.log(tx, s.id, 'reset', {});
     });
     this.timers.delete(sessionId);
@@ -487,11 +496,11 @@ export class GameService {
         this.guessLimiter.take(pid);
         return finish({ ok: false, kind: 'invalid_code', message: `Codes are ${PARTICIPANT_CODE_LEN} characters — double-check and try again.` });
       }
-      const meRow = (await tx.query("SELECT id, display_name, code, status FROM participants WHERE id=$1", [pid])).rows[0];
+      const meRow = (await tx.query("SELECT id, display_name, code, status, photo_version FROM participants WHERE id=$1", [pid])).rows[0];
       if (!meRow || meRow.status !== 'active') throw new GameError('unauthorized', 'Your session has expired. Please rejoin.', 401);
       if (meRow.code === code) return finish({ ok: false, kind: 'self', message: "That's your own code, silly! Find someone else 😄" });
 
-      const target = (await tx.query("SELECT id, display_name, status FROM participants WHERE session_id=$1 AND code=$2", [s.id, code])).rows[0];
+      const target = (await tx.query("SELECT id, display_name, status, photo_version FROM participants WHERE session_id=$1 AND code=$2", [s.id, code])).rows[0];
       if (!target || target.status !== 'active') {
         this.guessLimiter.take(pid);
         return finish({ ok: false, kind: 'not_found', message: "We couldn't find that code. Check it and try again!" });
@@ -502,7 +511,7 @@ export class GameService {
         const prev = await tx.query(
           `SELECT 1 FROM match_records WHERE (assignment_a_id=$1 AND participant_b_id=$2) OR (assignment_b_id=$1 AND participant_a_id=$2)`,
           [expectedAssignment, target.id]);
-        if (prev.rowCount) return finish({ ok: true, kind: 'already_matched', message: `You already matched with ${target.display_name}! Check out your new shape 🎉`, points: 0, partnerName: target.display_name });
+        if (prev.rowCount) return finish({ ok: true, kind: 'already_matched', message: `You already matched with ${target.display_name}! Check out your new shape 🎉`, points: 0, partnerName: target.display_name, partnerPhotoUrl: this.photoUrlFor(target.id, target.photo_version) });
         return finish({ ok: false, kind: 'stale', message: 'Your shape just changed — take a look at your new one!' });
       }
       if (!mine) return finish({ ok: false, kind: 'no_shape', message: "You're getting a new shape — one moment!" });
@@ -555,8 +564,8 @@ export class GameService {
       affected = [aId, bId];
       const myScore = scores.rows.find((r) => r.id === aId)!.score;
       const theirScore = scores.rows.find((r) => r.id === bId)!.score;
-      partnerEvent = { pid: bId, payload: { partnerName: meRow.display_name, points: 1, score: theirScore } };
-      return finish({ ok: true, kind: 'match', message: 'Great job! You both earned 1 point!', points: 1, score: myScore, partnerName: target.display_name });
+      partnerEvent = { pid: bId, payload: { partnerName: meRow.display_name, partnerPhotoUrl: this.photoUrlFor(meRow.id, meRow.photo_version), points: 1, score: theirScore } };
+      return finish({ ok: true, kind: 'match', message: 'Great job! You both earned 1 point!', points: 1, score: myScore, partnerName: target.display_name, partnerPhotoUrl: this.photoUrlFor(target.id, target.photo_version) });
     });
 
     if (affected.length) {
@@ -570,35 +579,123 @@ export class GameService {
     return result;
   }
 
-  async hint(pid: string) {
+  /**
+   * 45-second partner hint. Decided entirely on the server from the shape's saved start time, so it
+   * is identical after a refresh, a reconnect or on another server instance. The partner is looked up
+   * NOW from the active assignments, so it is always the current holder of the matching shape.
+   */
+  async hint(pid: string): Promise<HintResult> {
     const r = await this.db.query(
-      `SELECT a.pair_id, a.side, a.assigned_at, s.settings, s.status FROM shape_assignments a
-         JOIN game_sessions s ON s.id = a.session_id
+      `SELECT a.id, a.session_id, a.pair_id, a.side, a.assigned_at, s.settings, s.status
+         FROM shape_assignments a JOIN game_sessions s ON s.id = a.session_id
         WHERE a.participant_id=$1 AND a.status='active'`, [pid]);
     const a = r.rows[0];
-    if (!a || a.status !== 'running') throw new GameError('no_hint', 'No hint available right now.');
+    if (!a || a.status !== 'running') return { status: 'unavailable', assignmentId: a?.id ?? null, message: 'No hint right now.' };
     const mode = (a.settings as SessionSettings).hintMode;
-    const availableAt = mode === 'always' ? 0 : mode === 'after_delay' ? ms(a.assigned_at)! + this.cfg.hintDelayMs : Infinity;
-    if (this.now() < availableAt) throw new GameError('hint_locked', 'Hints unlock a little later. Keep searching!');
-    const p = (await this.db.query(
-      `SELECT sh.id, sh.name, sh.icon, pr.category FROM shape_pairs pr JOIN shapes sh ON sh.id = CASE WHEN $2='A' THEN pr.shape_b_id ELSE pr.shape_a_id END WHERE pr.id=$1`,
-      [a.pair_id, a.side])).rows[0];
-    return { lookingFor: p };
+    if (mode === 'off') return { status: 'off', assignmentId: a.id, message: 'Hints are switched off for this game.' };
+    const availableAt = mode === 'always' ? ms(a.assigned_at)! : ms(a.assigned_at)! + this.cfg.hintDelayMs;
+    if (this.now() < availableAt) return { status: 'locked', assignmentId: a.id, availableAt, message: 'Keep looking — a hint unlocks soon.' };
+    const partner = (await this.db.query(
+      `SELECT p.id, p.display_name, p.photo_version
+         FROM shape_assignments b JOIN participants p ON p.id = b.participant_id
+        WHERE b.session_id=$1 AND b.status='active' AND p.status='active'
+          AND b.pair_id=$2 AND b.side<>$3 AND b.participant_id<>$4
+        ORDER BY b.assigned_at ASC, b.id ASC LIMIT 1`, [a.session_id, a.pair_id, a.side, pid])).rows[0];
+    if (!partner) {
+      return { status: 'none', assignmentId: a.id, message: "Your match is being dealt to someone right now — keep mingling and check again in a moment!" };
+    }
+    return {
+      status: 'partner', assignmentId: a.id,
+      partner: { name: partner.display_name, photoUrl: this.photoUrlFor(partner.id, partner.photo_version) },
+      message: `Your matching partner is ${partner.display_name}!`,
+    };
+  }
+
+  // ------------------------------------------------------------------ photos
+
+  photoUrlFor(participantId: string, version: number | null | undefined): string | null {
+    return version ? signPhotoUrl(this.cfg.appSecret, participantId, version, this.now()) : null;
+  }
+
+  async setPhoto(pid: string, upload: Buffer) {
+    const webp = await processPhoto(upload);
+    const r = await withTx(this.db, async (tx) => {
+      const p = await tx.query("SELECT session_id FROM participants WHERE id=$1 AND status='active' FOR UPDATE", [pid]);
+      if (!p.rowCount) throw new GameError('unauthorized', 'Your game session has expired. Please rejoin.', 401);
+      await tx.query(
+        `INSERT INTO participant_photos(participant_id, session_id, image, bytes, created_at) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (participant_id) DO UPDATE SET image=EXCLUDED.image, bytes=EXCLUDED.bytes, created_at=EXCLUDED.created_at`,
+        [pid, p.rows[0].session_id, webp, webp.length, new Date(this.now())]);
+      const v = await tx.query('UPDATE participants SET photo_version = photo_version + 1 WHERE id=$1 RETURNING photo_version', [pid]);
+      return { sessionId: p.rows[0].session_id as string, version: v.rows[0].photo_version as number };
+    });
+    await this.pushStates(r.sessionId, [pid]);
+    this.bus.adminDirty(r.sessionId);
+    return { photoUrl: this.photoUrlFor(pid, r.version) };
+  }
+
+  async deletePhoto(pid: string) {
+    const r = await this.db.query(
+      `WITH d AS (DELETE FROM participant_photos WHERE participant_id=$1 RETURNING session_id)
+       UPDATE participants SET photo_version=0 WHERE id=$1 RETURNING session_id`, [pid]);
+    const sessionId = r.rows[0]?.session_id as string | undefined;
+    if (sessionId) { await this.pushStates(sessionId, [pid]); this.bus.adminDirty(sessionId); }
+  }
+
+  async getPhoto(pid: string, version: number): Promise<Buffer | null> {
+    const r = await this.db.query(
+      `SELECT ph.image FROM participant_photos ph JOIN participants p ON p.id=ph.participant_id
+        WHERE ph.participant_id=$1 AND p.photo_version=$2 AND p.status='active'`, [pid, version]);
+    return r.rows[0]?.image ?? null;
+  }
+
+  /** Facilitator "Delete all photos" for one game. */
+  async deleteSessionPhotos(sessionId: string) {
+    const r = await this.db.query(
+      `WITH d AS (DELETE FROM participant_photos WHERE session_id=$1 RETURNING participant_id)
+       UPDATE participants SET photo_version=0 WHERE id IN (SELECT participant_id FROM d) RETURNING id`, [sessionId]);
+    await this.db.query('INSERT INTO activity_log(session_id, event_type, details, created_at) VALUES ($1,$2,$3,$4)',
+      [sessionId, 'photos_deleted', { count: r.rowCount }, new Date(this.now())]);
+    await this.pushSessionToAll(sessionId, { personalAll: true });
+    return { deleted: r.rowCount ?? 0 };
+  }
+
+  /** Retention: photos are deleted PHOTO_RETENTION_DAYS after their game finished (or 30 days after an abandoned game was created). */
+  async sweepPhotos(force = false) {
+    const now = this.now();
+    if (!force && now - this.photosSweptAt < 3_600_000) return 0;
+    this.photosSweptAt = now;
+    const cutoff = new Date(now - this.cfg.photoRetentionDays * 86_400_000);
+    const abandoned = new Date(now - 30 * 86_400_000);
+    const r = await this.db.query(
+      `WITH d AS (
+         DELETE FROM participant_photos ph USING game_sessions s
+          WHERE ph.session_id = s.id
+            AND ((s.status='finished' AND s.finished_at <= $1) OR s.created_at < $2)
+         RETURNING ph.participant_id)
+       UPDATE participants SET photo_version=0 WHERE id IN (SELECT participant_id FROM d) RETURNING id`, [cutoff, abandoned]);
+    return r.rowCount ?? 0;
   }
 
   // ------------------------------------------------------------------ timer + maintenance
 
   async loadTimers() {
     const r = await this.db.query("SELECT id, ends_at FROM game_sessions WHERE status='running'");
-    for (const row of r.rows) this.timers.set(row.id, ms(row.ends_at)!);
+    this.timers = new Map(r.rows.map((row) => [row.id as string, ms(row.ends_at)!]));
+    this.timersSyncedAt = this.now();
   }
 
   private clearWarnings(sessionId: string) {
     for (const k of [...this.warned]) if (k.startsWith(sessionId)) this.warned.delete(k);
   }
 
-  /** Called frequently: time warnings and automatic end of game. */
+  /**
+   * Called frequently: time warnings and automatic end of game.
+   * The list of running games is re-read from the database every 2 s, so a game started or resumed
+   * through ANOTHER server instance is still ended on time here (needed on Vercel; harmless on Railway).
+   */
   async tick() {
+    if (this.now() - this.timersSyncedAt > 2_000) await this.loadTimers().catch(() => {});
     const now = this.now();
     for (const [id, endsAt] of [...this.timers]) {
       const remaining = endsAt - now;
@@ -606,12 +703,17 @@ export class GameService {
         const key = `${id}:${w}`;
         if (remaining <= w && remaining > 0 && !this.warned.has(key)) {
           this.warned.add(key);
-          // Only log the tightest threshold we crossed.
+          // Only the tightest threshold we crossed, and only once across ALL server instances.
           if (!WARNINGS.some((x) => x < w && remaining <= x)) {
-            await this.db.query('INSERT INTO activity_log(session_id, event_type, details, created_at) VALUES ($1,$2,$3,$4)',
-              [id, 'time_warning', { remainingMs: w }, new Date(now)]).catch(() => {});
-            this.bus.sessionEvent(id, 'warning', { remainingMs: w });
-            this.bus.adminDirty(id);
+            const claimed = await this.db.query(
+              `UPDATE game_sessions SET last_warning_ms=$2 WHERE id=$1 AND status='running'
+                 AND (last_warning_ms IS NULL OR last_warning_ms > $2) RETURNING id`, [id, w]).catch(() => ({ rowCount: 0 }));
+            if (claimed.rowCount) {
+              await this.db.query('INSERT INTO activity_log(session_id, event_type, details, created_at) VALUES ($1,$2,$3,$4)',
+                [id, 'time_warning', { remainingMs: w }, new Date(now)]).catch(() => {});
+              this.bus.sessionEvent(id, 'warning', { remainingMs: w });
+              this.bus.adminDirty(id);
+            }
           }
         }
       }
@@ -623,6 +725,7 @@ export class GameService {
   async maintenance() {
     const r = await this.db.query("SELECT id FROM game_sessions WHERE status='running'");
     for (const row of r.rows) await this.maintainSession(row.id).catch((e) => console.error('[maintenance]', e.message));
+    await this.sweepPhotos().catch((e) => console.error('[photos]', e.message));
   }
 
   async maintainSession(sessionId: string) {
@@ -677,7 +780,7 @@ export class GameService {
     const ids = pids ?? board.map((b) => b.participantId);
     if (!ids.length) return out;
     const ps = await this.db.query(
-      `SELECT p.id, p.display_name, p.code, p.score, p.matches_count,
+      `SELECT p.id, p.display_name, p.code, p.score, p.matches_count, p.photo_version,
               a.id AS aid, a.version, a.assigned_at, a.reason, sh.id AS shape_id, sh.name AS shape_name, sh.icon, pr.category
          FROM participants p
          LEFT JOIN shape_assignments a ON a.participant_id = p.id AND a.status='active'
@@ -689,11 +792,11 @@ export class GameService {
       const mode = s.settings.hintMode;
       out.set(r.id, {
         session: pub,
-        me: { id: r.id, name: r.display_name, code: r.code, score: r.score, matches: r.matches_count, rank: showBoard ? rankOf.get(r.id) ?? null : null },
+        me: { id: r.id, name: r.display_name, code: r.code, score: r.score, matches: r.matches_count, rank: showBoard ? rankOf.get(r.id) ?? null : null, photoUrl: this.photoUrlFor(r.id, r.photo_version) },
         assignment: r.aid && s.status !== 'finished' ? {
           id: r.aid, version: r.version, assignedAt: assignedAt!, reason: r.reason,
           shape: { id: r.shape_id, name: r.shape_name, icon: r.icon, category: r.category },
-          hintAvailableAt: mode === 'always' ? assignedAt : mode === 'after_delay' ? assignedAt! + this.cfg.hintDelayMs : null,
+          hintAvailableAt: mode === 'always' ? assignedAt : mode === 'off' ? null : assignedAt! + this.cfg.hintDelayMs,
         } : null,
         leaderboard: top,
       });
@@ -747,7 +850,7 @@ export class GameService {
     if (!s) throw new GameError('session_not_found', 'Game session not found.', 404);
     const board = await this.leaderboard(this.db, sessionId, { withCodes: true });
     const ps = await this.db.query(
-      `SELECT p.id, p.display_name, p.code, p.score, p.matches_count, p.status, p.connected, p.last_seen_at, p.joined_at,
+      `SELECT p.id, p.display_name, p.code, p.score, p.matches_count, p.status, p.connected, p.last_seen_at, p.joined_at, p.photo_version,
               sh.name AS shape_name, a.assigned_at
          FROM participants p
          LEFT JOIN shape_assignments a ON a.participant_id=p.id AND a.status='active'
@@ -771,12 +874,14 @@ export class GameService {
         connected: active.filter((p) => p.connected).length,
         totalMatches: s.total_matches,
         averageScore: active.length ? Math.round((totalScore / active.length) * 10) / 10 : 0,
+        photos: active.filter((p) => p.photo_version > 0).length,
         waitingForCounterpart: stranded,
       },
       participants: ps.rows.map((p) => ({
         id: p.id, name: p.display_name, code: p.code, score: p.score, matches: p.matches_count, status: p.status,
         connected: p.connected, lastSeenAt: ms(p.last_seen_at), joinedAt: ms(p.joined_at),
         shape: p.shape_name ?? null, shapeSince: ms(p.assigned_at), rank: rank.get(p.id) ?? null,
+        photoUrl: p.status === 'active' ? this.photoUrlFor(p.id, p.photo_version) : null,
       })),
       leaderboard: board,
       activity: activity.rows.map((a) => ({ id: a.id, type: a.event_type, details: a.details, at: ms(a.created_at) })),
@@ -818,6 +923,8 @@ export class GameService {
         ORDER BY p.category, a.name`);
     return r.rows.map((x) => ({
       id: x.id, category: x.category, enabled: x.enabled, builtin: x.is_builtin, used: x.used,
+      // A built-in pair that is no longer in the current library (retired in version 2).
+      retired: x.is_builtin && !CURRENT_PAIR_IDS.has(x.id),
       a: { id: x.a_id, name: x.a_name, icon: x.a_icon }, b: { id: x.b_id, name: x.b_name, icon: x.b_icon },
     }));
   }
@@ -853,8 +960,21 @@ export class GameService {
   }
 
   async setPairEnabled(id: string, enabled: boolean) {
-    const r = await this.db.query('UPDATE shape_pairs SET enabled=$2 WHERE id=$1', [id, enabled]);
-    if (!r.rowCount) throw new GameError('not_found', 'Pair not found.', 404);
+    await withTx(this.db, async (tx) => {
+      const p = await tx.query('SELECT shape_a_id, shape_b_id, category FROM shape_pairs WHERE id=$1 FOR UPDATE', [id]);
+      if (!p.rowCount) throw new GameError('not_found', 'Pair not found.', 404);
+      if (enabled) {
+        // A pair retired in v2 may share a shape with a newer pair (e.g. "Cat"). Re-enabling it must
+        // never give one shape two partners: re-claim both shapes or refuse.
+        const { shape_a_id: a, shape_b_id: b, category } = p.rows[0];
+        if (!(category in CATEGORIES)) throw new GameError('retired', 'This pair belongs to a retired category and cannot be switched back on.', 409);
+        const owners = await tx.query('SELECT shape_id, pair_id FROM shape_pair_members WHERE shape_id = ANY($1::text[])', [[a, b]]);
+        const clash = owners.rows.find((o) => o.pair_id !== id);
+        if (clash) throw new GameError('conflict', `Can't switch this pair on: "${clash.shape_id.replace(/_/g, ' ')}" is already used in another pair. Every shape can only have ONE match.`, 409);
+        await tx.query(`INSERT INTO shape_pair_members(shape_id, pair_id, side) VALUES ($1,$3,'A'),($2,$3,'B') ON CONFLICT (shape_id) DO NOTHING`, [a, b, id]);
+      }
+      await tx.query('UPDATE shape_pairs SET enabled=$2 WHERE id=$1', [id, enabled]);
+    });
   }
 
   async deletePair(id: string) {

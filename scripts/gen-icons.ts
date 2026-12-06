@@ -6,7 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { validateLibrary } from '../server/shapes/validate.js';
-import { CATEGORIES } from '../server/shapes/library.js';
+import { CATEGORIES, RETIRED_CATEGORIES } from '../server/shapes/library.js';
 
 const require = createRequire(import.meta.url);
 const lucide = require('lucide-react');
@@ -19,7 +19,7 @@ const EXTRA = ['Package', 'House', 'Shapes', 'MessageCircle', 'Heart', 'Star', '
 
 const used = new Set<string>();
 for (const p of validateLibrary()) for (const s of [p.a, p.b]) if (s.icon) used.add(s.icon.split('#')[0]);
-for (const c of Object.values(CATEGORIES)) used.add(c.icon);
+for (const c of [...Object.values(CATEGORIES), ...Object.values(RETIRED_CATEGORIES)]) used.add(c.icon);
 for (const e of EXTRA) if (available.has(e)) used.add(e);
 
 const missing = [...used].filter((n) => !available.has(n));

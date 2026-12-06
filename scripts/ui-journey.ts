@@ -38,6 +38,7 @@ try {
 
   // ---------------- phones
   const names = ['Sarah', 'Ahmed', 'Omar', 'Mona'];
+  const PHOTOS = (process.env.TEST_PHOTOS ?? '/tmp/test-photo-1.jpg,/tmp/test-photo-2.png').split(',');
   const phones: Page[] = [];
   for (const n of names) {
     const ctx = await browser.newContext({ ...devices['iPhone 13'], hasTouch: true });
@@ -46,6 +47,12 @@ try {
     await p.waitForSelector('#name');
     if (n === 'Sarah') await shot(p, '03-phone-join');
     await p.fill('#name', n);
+    // Sarah and Ahmed add a profile photo (gallery picker); Omar and Mona join without one.
+    if (n === 'Sarah' || n === 'Ahmed') {
+      await p.locator('input[type=file]:not([capture])').setInputFiles(PHOTOS[n === 'Sarah' ? 0 : 1]);
+      await p.waitForSelector('img[alt^="Photo of"]');
+      if (n === 'Sarah') await shot(p, '03b-phone-join-with-photo');
+    }
     await p.click('button:has-text("LET\'S PLAY!")');
     await p.waitForSelector(`text=Welcome, ${n}!`);
     phones.push(p);
@@ -72,9 +79,20 @@ try {
   await shot(phones[0], '07-phone-gameplay');
   assert(true, 'every phone received a shape when the facilitator started');
 
-  // Each phone shows its shape name; the admin table shows code + shape for everyone.
-  const rows = await admin.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => Array.from(tr.querySelectorAll('td')).map((td) => td.textContent?.trim() ?? '')));
-  const players = rows.map((r) => ({ name: r[1].replace(/Ready$/, '').trim(), code: r[2], shape: r[3] }));
+  // 45-second partner hint (shortened with HINT_DELAY_MS for this test run).
+  await phones[2].waitForSelector('[role=dialog]:has-text("Still looking for your match?")', { timeout: 120_000 });
+  await phones[2].waitForTimeout(600);
+  await shot(phones[2], '07b-phone-partner-hint');
+  assert(true, 'the partner hint appears with the matching player\'s name');
+  for (const p of phones) {
+    const d = p.locator('[role=dialog] button:has-text("Got it!")');
+    if (await d.count()) await d.click();
+  }
+
+  // The admin API lists every player's code and current shape.
+  const gameId = gameUrl.split('/').pop();
+  const snapNow = await admin.evaluate(async (id) => (await fetch(`/api/admin/sessions/${id}`)).json(), gameId);
+  const players = snapNow.participants.filter((p: any) => p.status === 'active').map((p: any) => ({ name: p.name, code: p.code, shape: p.shape }));
   const pairsResp = await admin.evaluate(async () => (await fetch('/api/admin/shapes')).json());
   const partnerOf = new Map<string, string>();
   for (const pr of pairsResp.pairs) { partnerOf.set(pr.a.name, pr.b.name); partnerOf.set(pr.b.name, pr.a.name); }

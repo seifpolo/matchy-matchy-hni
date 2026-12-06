@@ -5,7 +5,8 @@ import type { GameService } from '../engine/game.js';
 import { GameError } from '../engine/types.js';
 import { ADMIN_COOKIE, type AdminAuth } from '../security/auth.js';
 import { RateLimiter } from '../security/rateLimit.js';
-import { CATEGORIES } from '../shapes/library.js';
+import { CATEGORIES, RETIRED_CATEGORIES } from '../shapes/library.js';
+import { ACCEPTED_TYPES, MAX_UPLOAD_BYTES, verifyPhotoLink } from '../photos.js';
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -35,7 +36,7 @@ const pairSchema = z.object({
   b: z.object({ name: z.string().min(1).max(40), icon: z.string().max(40).nullable().optional() }),
 });
 
-export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCookies: boolean }) {
+export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCookies: boolean; cronSecret?: string }) {
   const api = express.Router();
   api.use(express.json({ limit: '32kb' }));
 
@@ -44,6 +45,8 @@ export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCooki
   const loginLimiter = new RateLimiter(8, 1 / 30);
 
   api.use((req, res, next) => {
+    // Signed photo links are cheap and a whole venue may share one IP: they skip the per-IP ceiling.
+    if (req.method === 'GET' && req.path.startsWith('/photos/')) return next();
     const r = ipLimiter.take(req.ip ?? 'x');
     if (!r.ok) return res.status(429).json({ error: 'rate_limited', message: 'Too many requests.' });
     res.setHeader('Cache-Control', 'no-store');
@@ -99,6 +102,42 @@ export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCooki
 
   api.get('/play/hint', wrap(async (req) => game.hint((await participant(req)).id)));
 
+  // ---------------- profile photos (optional)
+  // Upload = the raw image bytes (the phone has already shrunk it). Checked, re-encoded and stored by the server.
+  const photoLimiter = new RateLimiter(10, 1 / 30);
+  api.post('/play/photo',
+    express.raw({ type: [...ACCEPTED_TYPES], limit: MAX_UPLOAD_BYTES }),
+    wrap(async (req, res) => {
+      const p = await participant(req);
+      if (!photoLimiter.take(p.id).ok) { res.status(429).json({ error: 'rate_limited', message: 'Too many photo changes. Try again in a minute.' }); return; }
+      if (!Buffer.isBuffer(req.body)) throw new GameError('photo_type', 'Please use a JPG, PNG or WebP photo.', 415);
+      return game.setPhoto(p.id, req.body);
+    }));
+  api.delete('/play/photo', wrap(async (req) => { await game.deletePhoto((await participant(req)).id); }));
+  // Signed, expiring links only (see server/photos.ts). No name or code is exposed by the link.
+  api.get('/photos/:pid/:file', async (req, res, next) => {
+    try {
+      const pid = String(req.params.pid);
+      const version = String(req.params.file).replace(/\.webp$/, '');
+      const ok = /^[0-9a-f-]{36}$/i.test(pid) && verifyPhotoLink(game.cfg.appSecret, pid, version, String(req.query.exp ?? ''), String(req.query.sig ?? ''), game.now());
+      if (!ok) { res.status(404).end(); return; }
+      const img = await game.getPhoto(pid, Number(version));
+      if (!img) { res.status(404).end(); return; }
+      res.setHeader('Content-Type', 'image/webp');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Content-Security-Policy', "default-src 'none'");
+      res.send(img);
+    } catch (e) { next(e); }
+  });
+
+  // ---------------- scheduled safety net (Vercel Cron Jobs, Pro plan). Not needed on Railway.
+  api.get('/cron/tick', wrap(async (req, res) => {
+    if (!opts.cronSecret || req.headers.authorization !== `Bearer ${opts.cronSecret}`) { res.status(401).json({ error: 'unauthorized' }); return; }
+    await game.tick();
+    await game.maintenance();
+    return { ok: true };
+  }));
+
   // ---------------- admin auth
   api.post('/admin/login', wrap(async (req, res) => {
     const r = loginLimiter.take(req.ip ?? 'x');
@@ -136,6 +175,7 @@ export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCooki
       return game.adminSnapshot(id);
     }));
   }
+  api.post('/admin/sessions/:id/photos/delete', requireAdmin, wrap(async (req) => game.deleteSessionPhotos(uuid(req.params.id))));
   api.post('/admin/sessions/:id/participants/:pid/remove', requireAdmin, wrap(async (req) => {
     await game.removeParticipant(uuid(req.params.id), uuid(req.params.pid));
   }));
@@ -149,7 +189,7 @@ export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCooki
   });
 
   // ---------------- shape library
-  api.get('/admin/shapes', requireAdmin, wrap(async () => ({ categories: CATEGORIES, pairs: await game.listLibrary() })));
+  api.get('/admin/shapes', requireAdmin, wrap(async () => ({ categories: CATEGORIES, retiredCategories: RETIRED_CATEGORIES, pairs: await game.listLibrary() })));
   api.post('/admin/shapes', requireAdmin, wrap(async (req) => game.createPair(pairSchema.parse(req.body))));
   api.patch('/admin/shapes/:id', requireAdmin, wrap(async (req) => {
     const body = z.object({ enabled: z.boolean() }).parse(req.body);
@@ -164,6 +204,7 @@ export function buildApi(game: GameService, auth: AdminAuth, opts: { secureCooki
     if (err instanceof GameError) return res.status(err.status).json({ error: err.code, message: err.message });
     if (err instanceof z.ZodError) return res.status(400).json({ error: 'bad_request', message: 'Invalid request.', issues: err.issues.map((i) => i.path.join('.')) });
     if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_request', message: 'Invalid JSON.' });
+    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'too_large', message: 'That file is too large. Please use a photo under 4 MB.' });
     console.error('[api]', err);
     res.status(500).json({ error: 'server_error', message: 'Something went wrong on our side — no points were changed. Please try again.' });
   });

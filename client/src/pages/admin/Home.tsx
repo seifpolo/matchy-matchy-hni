@@ -23,7 +23,7 @@ export default function AdminHome() {
         <div className="panel overflow-x-auto">
           <table className="w-full text-left">
             <thead className="border-b-2 border-ink/10 text-sm text-ink-soft">
-              <tr><th className="px-5 py-3 font-semibold">Event</th><th className="px-5 py-3 font-semibold">Join code</th><th className="px-5 py-3 font-semibold">Status</th><th className="px-5 py-3 font-semibold">Players</th><th className="px-5 py-3 font-semibold">Matches</th><th className="px-5 py-3 font-semibold">Length</th></tr>
+              <tr><th className="px-5 py-3">Event</th><th className="px-5 py-3">Join code</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Players</th><th className="px-5 py-3">Matches</th><th className="px-5 py-3">Length</th></tr>
             </thead>
             <tbody>
               {list.map((s) => (

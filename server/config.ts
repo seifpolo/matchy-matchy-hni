@@ -26,8 +26,17 @@ export const config = {
   offlineReleaseMs: num(process.env.OFFLINE_RELEASE_MS, 120_000),
   /** Players stranded without a counterpart this long may be re-shuffled. */
   rescueAfterMs: num(process.env.RESCUE_AFTER_MS, 20_000),
-  /** Hint ("you are looking for …") unlocks after holding a shape this long (hintMode=after_delay). */
+  /** The partner hint ("Your matching partner is Sarah!") unlocks after holding a shape this long. */
   hintDelayMs: num(process.env.HINT_DELAY_MS, 45_000),
   tickMs: num(process.env.TICK_MS, 250),
   maintenanceMs: num(process.env.MAINTENANCE_MS, 3_000),
+  /** Player photos are deleted this many days after their game finishes (0 = right after it finishes). */
+  photoRetentionDays: num(process.env.PHOTO_RETENTION_DAYS, 7),
+  /**
+   * OPTIONAL. Only needed when the game runs on more than one server instance (e.g. Vercel).
+   * When set, real-time messages are shared between instances through Redis. Leave empty on Railway.
+   */
+  redisUrl: process.env.REDIS_URL ?? '',
+  /** OPTIONAL. Protects GET /api/cron/tick (used by Vercel Cron Jobs on the Pro plan). */
+  cronSecret: process.env.CRON_SECRET ?? '',
 };

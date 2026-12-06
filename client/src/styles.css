@@ -1,46 +1,54 @@
-@import '@fontsource-variable/bricolage-grotesque';
-@import '@fontsource-variable/figtree';
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * HNI brand rules applied here:
+ *  - Titles: Myriad Pro regular or bold. Body: Myriad Pro / Century Gothic, never bold or italic.
+ *  - No text smaller than 14px.
+ *  - Magenta Purple dominates; the brand circle is the signature visual element.
+ */
 @layer base {
-  html { -webkit-text-size-adjust: 100%; }
-  body { @apply font-body text-ink bg-mist antialiased; overflow-x: hidden; }
-  h1, h2, h3 { @apply font-display; letter-spacing: -0.02em; }
-  :focus-visible { outline: 3px solid #FFD166; outline-offset: 3px; border-radius: 10px; }
+  html { -webkit-text-size-adjust: 100%; font-size: 16px; }
+  body { @apply font-body font-normal text-ink bg-mist antialiased; overflow-x: hidden; }
+  h1, h2, h3 { @apply font-display font-bold; letter-spacing: -0.01em; }
+  em, i { font-style: normal; }
+  :focus-visible { outline: 3px solid #F1BD19; outline-offset: 3px; border-radius: 10px; }
   button { -webkit-tap-highlight-color: transparent; }
 }
 
 @layer components {
-  /* The sticker: thick ink outline + hard offset shadow. Used for the shape card and primary buttons. */
-  .sticker { @apply bg-paper border-[3px] border-ink rounded-[28px] shadow-sticker; }
+  /* Card: white surface on magenta or grey backgrounds. */
+  .sticker { @apply bg-paper rounded-[28px] shadow-lift; }
+  .panel { @apply bg-paper rounded-2xl shadow-card; }
+
   .btn {
-    @apply inline-flex items-center justify-center gap-2 font-display font-bold rounded-2xl border-[3px] border-ink
-      px-5 py-3 text-lg shadow-sticker-sm transition-[transform,box-shadow] duration-100 select-none
-      active:translate-x-[3px] active:translate-y-[3px] active:shadow-none
-      disabled:opacity-50 disabled:active:translate-x-0 disabled:active:translate-y-0 disabled:active:shadow-sticker-sm;
+    @apply inline-flex items-center justify-center gap-2 font-display font-bold rounded-full px-6 py-3 text-lg
+      transition-[transform,background-color,box-shadow] duration-100 select-none
+      active:scale-[0.97] disabled:opacity-50 disabled:active:scale-100;
   }
-  .btn-primary { @apply btn bg-sun text-ink; }
-  .btn-go { @apply btn bg-mint text-ink; }
-  .btn-grape { @apply btn bg-grape text-white; }
-  .btn-plain { @apply btn bg-paper text-ink; }
-  .btn-danger { @apply btn bg-bubble text-ink; }
-  .btn-sm { @apply px-3 py-1.5 text-sm rounded-xl shadow-none border-2; }
+  .btn-grape { @apply btn bg-magenta text-white hover:shadow-card; }                 /* primary on white */
+  .btn-primary { @apply btn bg-paper text-magenta shadow-card hover:shadow-lift; }   /* primary on magenta */
+  .btn-go { @apply btn bg-emerald text-white; }                                       /* success / submit */
+  .btn-plain { @apply btn bg-paper text-ink border-2 border-ink/15 hover:border-magenta; }
+  .btn-danger { @apply btn bg-paper text-magenta border-2 border-magenta hover:bg-magenta-tint; }
+  .btn-sm { @apply px-4 py-1.5 text-base; }
+
   .field {
-    @apply w-full rounded-2xl border-[3px] border-ink bg-paper px-4 py-3 text-lg font-semibold text-ink
-      placeholder:text-ink-faint placeholder:font-normal focus:outline-none focus:ring-4 focus:ring-sun;
+    @apply w-full rounded-2xl border-2 border-ink/15 bg-paper px-4 py-3 text-lg text-ink
+      placeholder:text-ink-faint focus:outline-none focus:border-magenta focus:ring-4 focus:ring-magenta/20;
   }
-  .panel { @apply bg-paper rounded-2xl border-2 border-ink/10; }
 }
 
-@keyframes wobble { 0%,100% { transform: rotate(-2deg) } 50% { transform: rotate(2deg) } }
-@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgba(255,95,162,.7) } 100% { box-shadow: 0 0 0 18px rgba(255,95,162,0) } }
+/* The HNI circle (guide p.30–33): a ring whose thickness is 1/10 (thin) or 1/5 (thick) of its size. */
+.brand-ring { border-radius: 9999px; border-style: solid; pointer-events: none; }
+
+@keyframes ring-pulse { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,.85) } 100% { box-shadow: 0 0 0 16px rgba(255,255,255,0) } }
 @keyframes shake { 0%,100% { transform: translateX(0) } 20%,60% { transform: translateX(-8px) } 40%,80% { transform: translateX(8px) } }
-.animate-wobble { animation: wobble 2.4s ease-in-out infinite; }
-.animate-pulse-ring { animation: pulse-ring 1.2s ease-out infinite; }
+@keyframes breathe { 0%,100% { transform: scale(1) } 50% { transform: scale(1.06) } }
+.animate-pulse-ring { animation: ring-pulse 1.2s ease-out infinite; }
 .animate-shake { animation: shake .4s ease-in-out; }
+.animate-breathe { animation: breathe 2.4s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }

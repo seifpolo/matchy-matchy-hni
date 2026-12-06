@@ -1,7 +1,8 @@
 import confetti from 'canvas-confetti';
 import { getItem, setItem } from './storage';
 
-const COLORS = ['#7357FF', '#FF5FA2', '#FFD166', '#42D6A4', '#FFFFFF'];
+// Official HNI palette: Magenta Purple, Summit Gold, Flat White, Majorelle Blue, Dusty Apple Green.
+const COLORS = ['#91195A', '#F1BD19', '#FFFFFF', '#5B58E0', '#28A456'];
 export const prefersReducedMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function burst(big = false) {

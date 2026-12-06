@@ -1,43 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Volume2, VolumeX, Lightbulb, WifiOff, Pause } from 'lucide-react';
+import { Volume2, VolumeX, Search, WifiOff, Pause } from 'lucide-react';
 import { api, ApiError, randomId } from '../lib/api';
-import { clearPlayer, loadPlayer } from '../lib/storage';
+import { clearPlayer, getItem, loadPlayer, setItem } from '../lib/storage';
 import { useSocket } from '../lib/socket';
 import { fmtClock, useCountdown } from '../lib/clock';
 import { burst, chime, rain, setSound, soundEnabled, unlockAudio, vibrate } from '../lib/fx';
-import type { LeaderEntry, MatchResult, ParticipantState, ShapeView } from '../lib/types';
-import { Banner, CodeTiles, LeaderList, Logo, Medal, Spinner } from '../components/ui';
-import { ShapeCard, ShapeIcon } from '../shapes/ShapeArt';
+import { deletePhoto, PhotoError, uploadPhoto } from '../lib/photo';
+import type { HintResult, LeaderEntry, MatchResult, ParticipantState } from '../lib/types';
+import { Banner, BrandCircles, CodeTiles, HniLogo, LeaderList, Logo, Medal, Spinner } from '../components/ui';
+import { Avatar } from '../components/Avatar';
+import { PhotoPicker } from '../components/PhotoPicker';
+import { ShapeCard } from '../shapes/ShapeArt';
 
-type Celebration = { partnerName: string; score: number } | null;
+type Celebration = { partnerName: string; partnerPhotoUrl?: string | null; score: number } | null;
 
 export default function Play() {
   const { code = '' } = useParams();
   const nav = useNavigate();
+  const location = useLocation() as { state?: { photoNote?: string } };
   const token = loadPlayer(code)?.token ?? null;
   const [st, setSt] = useState<ParticipantState | null>(null);
   const [fatal, setFatal] = useState('');
   const [celebration, setCelebration] = useState<Celebration>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(location.state?.photoNote ?? null);
 
   useEffect(() => { if (!token) nav(`/join/${code}`, { replace: true }); }, [token]);
+  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 5000); return () => clearTimeout(t); } }, [toast]);
 
   const expire = useCallback((msg: string) => { clearPlayer(code); setFatal(msg); }, [code]);
 
-  const celebrate = useCallback((partnerName: string, score: number) => {
-    setCelebration({ partnerName, score });
+  const celebrate = useCallback((c: NonNullable<Celebration>) => {
+    setCelebration(c);
     burst(); chime('success'); vibrate([60, 40, 120]);
-    setTimeout(() => setCelebration(null), 2600);
+    setTimeout(() => setCelebration(null), 2800);
   }, []);
 
   const { conn } = useSocket(token ? { participantToken: token } : null, {
     state: (s: ParticipantState) => setSt(s),
     session: (p: { session: ParticipantState['session']; leaderboard: LeaderEntry[] | null }) =>
       setSt((cur) => (cur ? { ...cur, session: p.session, leaderboard: p.leaderboard } : cur)),
-    match: (p: { partnerName: string; score: number }) => celebrate(p.partnerName, p.score),
-    notice: (p: { message: string }) => { setToast(p.message); vibrate(80); setTimeout(() => setToast(null), 4000); },
+    match: (p: { partnerName: string; partnerPhotoUrl?: string | null; score: number }) => celebrate(p),
+    notice: (p: { message: string }) => { setToast(p.message); vibrate(80); },
     warning: (p: { remainingMs: number }) => { if (p.remainingMs <= 30_000) vibrate([100, 60, 100]); },
     removed: (p: { message: string }) => expire(p.message),
     auth_error: (p: { message: string }) => expire(p.message),
@@ -58,7 +63,7 @@ export default function Play() {
   if (fatal) return (
     <Shell>
       <div className="mt-16 space-y-5 text-center">
-        <h1 className="text-3xl font-extrabold">{fatal}</h1>
+        <h1 className="text-3xl">{fatal}</h1>
         <Link to={`/join/${code}`} className="btn-primary">Join again</Link>
       </div>
     </Shell>
@@ -69,33 +74,34 @@ export default function Play() {
   return (
     <Shell>
       {conn !== 'online' && (
-        <div className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-2 bg-ink py-1.5 text-sm font-semibold text-white" role="status">
+        <div className="fixed inset-x-0 top-0 z-50 flex items-center justify-center gap-2 bg-ink py-1.5 text-sm text-white" role="status">
           <WifiOff size={16} /> Reconnecting… your score is safe.
         </div>
       )}
-      {status === 'lobby' && <Lobby st={st} />}
+      {status === 'lobby' && <Lobby st={st} token={token!} onToast={setToast} />}
       {(status === 'running' || status === 'paused') && <Game st={st} token={token!} onMatch={celebrate} setSt={setSt} />}
       {status === 'finished' && <Finished st={st} />}
 
       <AnimatePresence>
         {celebration && (
-          <motion.div key="cel" className="fixed inset-0 z-40 grid place-items-center bg-mint/95 p-6 text-center"
+          <motion.div key="cel" className="fixed inset-0 z-40 grid place-items-center bg-emerald p-6 text-center text-white"
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} role="alert">
-            <motion.div initial={{ scale: 0.5, rotate: -10 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 12 }}>
-              <p className="font-display text-[clamp(2.4rem,12vw,4.5rem)] font-extrabold leading-[0.95] text-ink" aria-label="It's a match!">
+            <motion.div className="flex flex-col items-center" initial={{ scale: 0.6 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 300, damping: 14 }}>
+              <p className="font-display text-[clamp(2.4rem,12vw,4.5rem)] font-bold leading-[0.95]" aria-label="It's a match!">
                 <span className="block text-[0.7em]" aria-hidden>🎉 🎉 🎉</span>
                 <span className="block">IT'S A</span><span className="block">MATCH!</span>
               </p>
-              <p className="mt-4 text-xl font-bold text-ink">Great job! You and {celebration.partnerName} both earned 1 point!</p>
-              <p className="mt-6 inline-block rounded-2xl border-[3px] border-ink bg-paper px-6 py-3 font-display text-3xl font-extrabold text-ink shadow-sticker">⭐ Score: {celebration.score}</p>
-              <p className="mt-6 font-semibold text-ink/80">Here comes your new shape…</p>
+              <Avatar name={celebration.partnerName} photoUrl={celebration.partnerPhotoUrl} size={96} ring="white" className="mt-6" />
+              <p className="mt-4 text-xl">Great job! You and {celebration.partnerName} both earned 1 point!</p>
+              <p className="mt-5 inline-block rounded-full bg-paper px-6 py-2.5 font-display text-3xl font-bold text-magenta">⭐ Score: {celebration.score}</p>
+              <p className="mt-5 text-white/90">Here comes your new shape…</p>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
       <AnimatePresence>
         {toast && (
-          <motion.div className="fixed inset-x-4 bottom-6 z-30 mx-auto max-w-sm rounded-2xl border-[3px] border-ink bg-sun px-4 py-3 text-center font-bold text-ink shadow-sticker"
+          <motion.div className="fixed inset-x-4 bottom-6 z-30 mx-auto max-w-sm rounded-2xl bg-paper px-4 py-3 text-center text-magenta shadow-lift"
             initial={{ y: 80, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 80, opacity: 0 }} role="status">{toast}</motion.div>
         )}
       </AnimatePresence>
@@ -105,8 +111,9 @@ export default function Play() {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="min-h-dvh bg-grape text-white">
-      <div className="mx-auto max-w-md px-5 pb-10 pt-[max(1.25rem,env(safe-area-inset-top))]">{children}</div>
+    <main className="relative min-h-dvh overflow-hidden bg-magenta text-white">
+      <BrandCircles />
+      <div className="relative mx-auto max-w-md px-5 pb-10 pt-[max(1.25rem,env(safe-area-inset-top))]">{children}</div>
     </main>
   );
 }
@@ -114,29 +121,53 @@ function Shell({ children }: { children: React.ReactNode }) {
 function SoundToggle() {
   const [on, setOn] = useState(soundEnabled());
   return (
-    <button type="button" className="rounded-xl p-2 text-white/90 hover:bg-white/10" aria-pressed={on} aria-label={on ? 'Mute sounds' : 'Turn sounds on'}
+    <button type="button" className="rounded-xl p-2 text-white hover:bg-white/10" aria-pressed={on} aria-label={on ? 'Mute sounds' : 'Turn sounds on'}
       onClick={() => { setSound(!on); setOn(!on); if (!on) { unlockAudio(); chime('tick'); } }}>
       {on ? <Volume2 /> : <VolumeX />}
     </button>
   );
 }
 
+function Header({ name }: { name?: string }) {
+  return (
+    <header className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        <HniLogo light height={26} />
+        <p className="mt-2 font-display text-xl font-bold leading-none">Matchy Matchy</p>
+        {name && <p className="mt-1 truncate text-lg">Hello, {name}! 👋</p>}
+      </div>
+      <SoundToggle />
+    </header>
+  );
+}
+
 // ---------------------------------------------------------------- lobby
 
-function Lobby({ st }: { st: ParticipantState }) {
+function Lobby({ st, token, onToast }: { st: ParticipantState; token: string; onToast: (m: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  async function change(blob: Blob | null) {
+    setBusy(true);
+    try {
+      if (blob) await uploadPhoto(token, blob); else await deletePhoto(token);
+    } catch (e) { onToast(e instanceof PhotoError ? e.message : 'Your photo could not be updated.'); }
+    finally { setBusy(false); }
+  }
   return (
     <section className="space-y-6">
-      <header className="flex items-center justify-between"><Logo size="sm" light /><SoundToggle /></header>
-      <div>
-        <h1 className="text-[clamp(2.2rem,11vw,3.2rem)] font-extrabold leading-[0.95]">Welcome, {st.me.name}!</h1>
-        <p className="mt-2 text-xl font-semibold text-white/90">Get ready to find your match!</p>
+      <Header />
+      <div className="flex items-center gap-4">
+        <Avatar name={st.me.name} photoUrl={st.me.photoUrl} size={72} ring="white" />
+        <div>
+          <h1 className="text-[clamp(2rem,10vw,2.8rem)] leading-[0.95]">Welcome, {st.me.name}!</h1>
+          <p className="mt-1 text-xl text-white/90">Get ready to find your match!</p>
+        </div>
       </div>
 
       <div className="sticker flex items-center gap-4 p-5 text-ink">
-        <div className="relative h-16 w-16 shrink-0" aria-hidden>
-          <span className="absolute inset-0 animate-wobble rounded-2xl border-[3px] border-ink bg-sun" />
-          <span className="absolute inset-0 grid place-items-center font-display text-2xl font-extrabold">{st.session.participantCount}</span>
-        </div>
+        <span className="relative grid h-16 w-16 shrink-0 place-items-center" aria-hidden>
+          <span className="brand-ring absolute inset-0 animate-breathe" style={{ borderWidth: 7, borderColor: '#91195A' }} />
+          <span className="font-display text-2xl font-bold text-magenta">{st.session.participantCount}</span>
+        </span>
         <div>
           <p className="font-display text-xl font-bold leading-tight">{st.session.participantCount} {st.session.participantCount === 1 ? 'player has' : 'players have'} joined</p>
           <p className="text-ink-soft">Waiting for the facilitator to start.</p>
@@ -144,20 +175,24 @@ function Lobby({ st }: { st: ParticipantState }) {
       </div>
 
       <div>
-        <p className="mb-2 font-semibold text-white/80">Your code for this game</p>
+        <p className="mb-2 text-white/90">Your code for this game</p>
         <CodeTiles code={st.me.code} />
+      </div>
+
+      <div className="rounded-[24px] bg-white/10 p-4">
+        <PhotoPicker name={st.me.name} value={null} existingUrl={st.me.photoUrl} busy={busy} onChange={change} onRemoveExisting={() => change(null)} />
       </div>
 
       <ol className="space-y-3 rounded-[24px] bg-white/10 p-5">
         {[
-          ['You get a shape', 'Something like a Key, a Burger or a Bee.'],
-          ['Find its partner', 'Walk around and ask people what they have. Key looks for Lock!'],
+          ['You get a shape', 'Something like a Lock, a Dog or the Sun.'],
+          ['Find its partner', 'Walk around and ask people what they have. Lock looks for Key!'],
           ['Type their code', 'One of you enters the other’s code. You both score a point.'],
           ['Repeat until time’s up', 'You both get new shapes. Most matches wins!'],
         ].map(([t, d], i) => (
           <li key={t} className="flex gap-3">
-            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-sun font-display font-extrabold text-ink">{i + 1}</span>
-            <span><strong className="block font-display text-lg">{t}</strong><span className="text-white/80">{d}</span></span>
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-paper font-display font-bold text-magenta">{i + 1}</span>
+            <span><span className="block font-display text-lg font-bold">{t}</span><span className="text-white/90">{d}</span></span>
           </li>
         ))}
       </ol>
@@ -167,7 +202,9 @@ function Lobby({ st }: { st: ParticipantState }) {
 
 // ---------------------------------------------------------------- gameplay
 
-function Game({ st, token, onMatch, setSt }: { st: ParticipantState; token: string; onMatch: (n: string, s: number) => void; setSt: (s: ParticipantState) => void }) {
+const dismissedKey = (assignmentId: string) => `mm:hint-dismissed:${assignmentId}`;
+
+function Game({ st, token, onMatch, setSt }: { st: ParticipantState; token: string; onMatch: (c: NonNullable<Celebration>) => void; setSt: (s: ParticipantState) => void }) {
   const remaining = useCountdown(st.session);
   const paused = st.session.status === 'paused';
   const timeUp = !paused && remaining <= 0;
@@ -176,15 +213,60 @@ function Game({ st, token, onMatch, setSt }: { st: ParticipantState; token: stri
   const [input, setInput] = useState('');
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'error' | 'warn' | 'info'; text: string; key: number } | null>(null);
-  const [hint, setHint] = useState<ShapeView | null>(null);
-  const [now, setNow] = useState(Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
   const clean = input.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
 
-  useEffect(() => { setHint(null); }, [a?.id]);
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  const offset = st.session.serverNow - Date.now();
-  const hintReady = a?.hintAvailableAt != null && now + offset >= a.hintAvailableAt;
+  // ---- 45-second partner hint -----------------------------------------------------------------
+  // The unlock time comes from the server (shape start time + 45 s), so a refresh or reconnect
+  // never restarts it. The partner is always fetched from the server at the moment it is shown.
+  const [hint, setHint] = useState<HintResult | null>(null);
+  const [hintOpen, setHintOpen] = useState(false);
+  const [hintDismissed, setHintDismissed] = useState(false);
+  const offset = useRef(0);
+  const currentId = useRef<string | null>(a?.id ?? null);
+  currentId.current = a?.id ?? null;
+  useEffect(() => { offset.current = st.session.serverNow - Date.now(); }, [st.session.serverNow]);
+
+  const fetchHint = useCallback(async (show: boolean) => {
+    try {
+      const r = await api<HintResult>('/play/hint', { token });
+      if (!r.assignmentId || r.assignmentId !== currentId.current) { setHintOpen(false); return null; } // outdated
+      if (r.status === 'partner' || r.status === 'none') {
+        setHint(r);
+        if (show) { setHintOpen(true); vibrate(60); }
+      }
+      return r;
+    } catch { return null; }
+  }, [token]);
+
+  useEffect(() => {
+    // New shape, pause/resume or game end → cancel any hint from the previous shape.
+    setHint(null); setHintOpen(false);
+    setHintDismissed(!!(a && getItem(dismissedKey(a.id))));
+    if (!a || paused || a.hintAvailableAt == null || getItem(dismissedKey(a.id))) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = (at: number) => {
+      const wait = Math.max(0, at - (Date.now() + offset.current)) + 250;
+      timer = setTimeout(async () => {
+        const r = await fetchHint(true);
+        if (r?.status === 'locked') schedule(r.availableAt); // clocks disagreed slightly: try again on time
+      }, wait);
+    };
+    schedule(a.hintAvailableAt);
+    return () => clearTimeout(timer);
+  }, [a?.id, paused, a?.hintAvailableAt, fetchHint]);
+
+  // While the hint is visible, keep it current: the partner may match someone else or leave.
+  useEffect(() => {
+    if (!hintOpen) return;
+    const t = setInterval(() => fetchHint(false), 5000);
+    return () => clearInterval(t);
+  }, [hintOpen, fetchHint]);
+
+  function dismissHint() {
+    if (a) setItem(dismissedKey(a.id), '1');
+    setHintOpen(false); setHintDismissed(true);
+  }
 
   async function check(e: React.FormEvent) {
     e.preventDefault();
@@ -207,7 +289,8 @@ function Game({ st, token, onMatch, setSt }: { st: ParticipantState; token: stri
     if (!result) return;
     if (result.ok) {
       setInput('');
-      if (result.kind === 'match') onMatch(result.partnerName ?? 'your match', result.score ?? st.me.score + 1);
+      setHintOpen(false);
+      if (result.kind === 'match') onMatch({ partnerName: result.partnerName ?? 'your match', partnerPhotoUrl: result.partnerPhotoUrl, score: result.score ?? st.me.score + 1 });
       else setFeedback({ tone: 'info', text: result.message, key: Date.now() });
       api<ParticipantState>('/play/state', { token }).then(setSt).catch(() => {});
     } else {
@@ -218,73 +301,57 @@ function Game({ st, token, onMatch, setSt }: { st: ParticipantState; token: stri
     }
   }
 
-  async function getHint() {
-    try { setHint((await api<{ lookingFor: ShapeView }>('/play/hint', { token })).lookingFor); }
-    catch (e) { setFeedback({ tone: 'info', text: (e as Error).message, key: Date.now() }); }
-  }
+  const hintUnlocked = a?.hintAvailableAt != null && Date.now() + offset.current >= a.hintAvailableAt;
 
   return (
     <section className="space-y-5">
-      <header className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <Logo size="sm" light />
-          <p className="mt-1 truncate text-lg font-semibold">Hello, {st.me.name}! 👋</p>
-        </div>
-        <SoundToggle />
-      </header>
+      <Header name={st.me.name} />
 
-      <div className="grid grid-cols-2 gap-3">
-        <div className={`rounded-2xl border-[3px] border-ink px-4 py-2 text-ink ${final30 ? 'animate-pulse-ring bg-bubble' : paused ? 'bg-white/80' : 'bg-paper'}`} aria-live="off">
-          <p className="text-sm font-semibold">{paused ? 'Paused' : 'Time left'}</p>
-          <p className="font-display text-3xl font-extrabold tabular-nums" aria-label={`Time remaining ${fmtClock(remaining)}`}>⏱ {fmtClock(remaining)}</p>
+      <div className="grid grid-cols-2 gap-3 text-ink">
+        <div className={`rounded-2xl bg-paper px-4 py-2 ${final30 ? 'animate-pulse-ring' : ''}`} aria-live="off">
+          <p className="text-sm text-ink-soft">{paused ? 'Paused' : 'Time remaining'}</p>
+          <p className={`font-display text-3xl font-bold tabular-nums ${final30 ? 'text-magenta' : ''}`} aria-label={`Time remaining ${fmtClock(remaining)}`}>⏱ {fmtClock(remaining)}</p>
         </div>
-        <div className="rounded-2xl border-[3px] border-ink bg-sun px-4 py-2 text-ink">
-          <p className="text-sm font-semibold">Your score{st.me.rank ? ` · #${st.me.rank}` : ''}</p>
-          <p className="font-display text-3xl font-extrabold tabular-nums" aria-live="polite">⭐ {st.me.score}</p>
+        <div className="rounded-2xl bg-paper px-4 py-2">
+          <p className="text-sm text-ink-soft">Your score{st.me.rank ? ` · #${st.me.rank}` : ''}</p>
+          <p className="font-display text-3xl font-bold tabular-nums text-magenta" aria-live="polite">⭐ {st.me.score}</p>
         </div>
       </div>
 
-      {final30 && <p className="rounded-2xl bg-bubble px-4 py-2 text-center font-display text-lg font-extrabold text-ink" role="status">🔥 FINAL 30 SECONDS! FIND YOUR MATCH!</p>}
+      {final30 && <p className="rounded-2xl bg-paper px-4 py-2 text-center font-display text-lg font-bold text-magenta" role="status">🔥 FINAL 30 SECONDS! FIND YOUR MATCH!</p>}
       {paused && <Banner tone="info"><span className="inline-flex items-center gap-2"><Pause size={16} /> The facilitator paused the game. The clock is stopped — hang tight!</span></Banner>}
 
-      <div className="py-2">
+      <div className="py-1">
         <AnimatePresence mode="wait">
           {a ? (
-            <motion.div key={a.id} initial={{ rotateY: 90, scale: 0.8, opacity: 0 }} animate={{ rotateY: 0, scale: 1, opacity: 1 }} exit={{ rotateY: -90, opacity: 0 }}
+            <motion.div key={a.id} initial={{ rotateY: 90, scale: 0.85, opacity: 0 }} animate={{ rotateY: 0, scale: 1, opacity: 1 }} exit={{ rotateY: -90, opacity: 0 }}
               transition={{ type: 'spring', stiffness: 220, damping: 18 }}>
-              <p className="mb-3 text-center font-display text-lg font-bold text-white/90">Your shape</p>
-              <ShapeCard shape={a.shape} tilt={a.version % 2 ? -2.5 : 2} />
+              <p className="mb-3 text-center font-display text-lg font-bold">Your shape</p>
+              <ShapeCard shape={a.shape} />
             </motion.div>
           ) : (
-            <motion.div key="none" className="sticker mx-auto grid h-72 w-[min(78vw,300px)] place-items-center bg-white/90 p-6 text-center text-ink">
+            <motion.div key="none" className="sticker mx-auto grid h-72 w-[min(82vw,320px)] place-items-center p-6 text-center text-ink">
               <p className="font-display text-xl font-bold">{timeUp ? "⏰ TIME'S UP!" : 'Dealing you a new shape…'}</p>
             </motion.div>
           )}
         </AnimatePresence>
       </div>
 
-      {a && st.session.settings.hintMode !== 'off' && (
-        hint ? (
-          <div className="flex items-center gap-3 rounded-2xl bg-white/10 p-3">
-            <span className="grid h-14 w-14 place-items-center rounded-xl bg-paper"><ShapeIcon icon={hint.icon} category={hint.category} size={40} /></span>
-            <p className="font-semibold">You're looking for: <strong className="font-display text-xl">{hint.name}</strong></p>
-          </div>
-        ) : hintReady ? (
-          <button type="button" onClick={getHint} className="mx-auto flex items-center gap-2 rounded-xl px-3 py-2 font-semibold text-white/90 underline underline-offset-4 hover:bg-white/10">
-            <Lightbulb size={18} /> Stuck? Show me what my match is
-          </button>
-        ) : null
+      {a && hintDismissed && hintUnlocked && !hintOpen && (
+        <button type="button" onClick={() => fetchHint(true)} className="mx-auto flex items-center gap-2 rounded-full px-3 py-2 text-white underline underline-offset-4 hover:bg-white/10">
+          <Search size={18} aria-hidden /> Show my matching partner again
+        </button>
       )}
 
       <div className="text-center">
         <p className="mb-2 font-display text-lg font-bold">Your unique code</p>
         <CodeTiles code={st.me.code} />
-        <p className="mt-2 text-sm text-white/80">Share this code when someone finds your match.</p>
+        <p className="mt-2 text-white/90">Share this code when someone finds your match.</p>
       </div>
 
-      <form onSubmit={check} className="space-y-3 rounded-[24px] bg-ink p-4">
+      <form onSubmit={check} className="space-y-3 rounded-[24px] bg-paper p-4 text-ink shadow-lift">
         <label htmlFor="partner" className="block font-display text-xl font-bold">Found your match?</label>
-        <input id="partner" ref={inputRef} className="field text-center font-display text-3xl font-extrabold tracking-[0.35em] uppercase"
+        <input id="partner" ref={inputRef} className="field text-center font-display text-3xl font-bold tracking-[0.35em] uppercase"
           placeholder="ENTER CODE" autoComplete="off" autoCorrect="off" autoCapitalize="characters" spellCheck={false} maxLength={7} enterKeyHint="send"
           value={clean} onChange={(e) => { setInput(e.target.value); setFeedback(null); }} disabled={paused || timeUp || !a}
           aria-describedby="match-feedback" />
@@ -293,21 +360,42 @@ function Game({ st, token, onMatch, setSt }: { st: ParticipantState; token: stri
         </button>
         <div id="match-feedback" aria-live="assertive">
           {feedback && (
-            <p key={feedback.key} className={`animate-shake rounded-xl px-3 py-2 text-center font-bold text-ink ${feedback.tone === 'error' ? 'bg-bubble' : feedback.tone === 'warn' ? 'bg-sun' : 'bg-mint'}`}>
+            <p key={feedback.key} className={`animate-shake rounded-xl px-3 py-2 text-center ${feedback.tone === 'error' ? 'bg-magenta-tint text-magenta' : feedback.tone === 'warn' ? 'bg-mist text-ink' : 'bg-emerald text-white'}`}>
               {feedback.text}
             </p>
           )}
         </div>
       </form>
 
-      <p className="text-center font-semibold text-white/85">Walk around, meet people, and find your perfect match!</p>
+      <p className="text-center text-white/90">Walk around, meet people, and find your perfect match!</p>
 
       {st.leaderboard && st.leaderboard.length > 0 && (
         <details className="rounded-2xl bg-white/10 p-4">
           <summary className="cursor-pointer font-display text-lg font-bold">Live leaderboard</summary>
-          <div className="mt-3 text-ink"><LeaderList entries={st.leaderboard.slice(0, 5)} highlight={st.me.id} /></div>
+          <div className="mt-3"><LeaderList entries={st.leaderboard.slice(0, 5)} highlight={st.me.id} dark /></div>
         </details>
       )}
+
+      <AnimatePresence>
+        {hintOpen && hint && (hint.status === 'partner' || hint.status === 'none') && (
+          <motion.div className="fixed inset-0 z-30 flex items-end justify-center bg-ink/50 p-4 sm:items-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div role="dialog" aria-modal="true" aria-labelledby="hint-title" className="sticker w-full max-w-sm p-6 text-center text-ink"
+              initial={{ y: 60 }} animate={{ y: 0 }} exit={{ y: 60 }}>
+              <h2 id="hint-title" className="text-2xl">Still looking for your match? 🔍</h2>
+              {hint.status === 'partner' ? (
+                <>
+                  <p className="mt-3 text-xl">Your matching partner is <span className="font-display font-bold text-magenta">{hint.partner.name}</span>!</p>
+                  <div className="my-5 flex justify-center"><Avatar name={hint.partner.name} photoUrl={hint.partner.photoUrl} size={144} ring="magenta" /></div>
+                  {!hint.partner.photoUrl && <p className="-mt-2 mb-4 text-ink-soft">{hint.partner.name} didn't add a photo — ask around!</p>}
+                </>
+              ) : (
+                <p className="my-5 text-lg">{hint.message}</p>
+              )}
+              <button type="button" className="btn-grape w-full" onClick={dismissHint} autoFocus>Got it!</button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
@@ -320,26 +408,28 @@ function Finished({ st }: { st: ParticipantState }) {
   const top3 = (st.leaderboard ?? []).slice(0, 3);
   return (
     <section className="space-y-6 text-center">
-      <header className="flex items-center justify-between"><Logo size="sm" light /><SoundToggle /></header>
-      <p className="font-display text-5xl font-extrabold">⏰ TIME'S UP!</p>
+      <Header />
+      <p className="font-display text-5xl font-bold">⏰ TIME'S UP!</p>
       {champ ? (
-        <div className="sticker bg-sun p-6 text-ink">
-          <p className="font-display text-2xl font-extrabold">🏆 MATCHY MATCHY CHAMPION 🏆</p>
-          <p className="mt-2 font-display text-5xl font-extrabold">{st.me.name}</p>
-          <p className="mt-2 text-xl font-bold">⭐ {st.me.matches} {st.me.matches === 1 ? 'MATCH' : 'MATCHES'} · Congratulations!</p>
+        <div className="sticker relative overflow-hidden p-6 text-ink">
+          <span className="brand-ring absolute -bottom-12 -right-12 h-32 w-32" style={{ borderWidth: 16, borderColor: '#F1BD19' }} aria-hidden />
+          <p className="relative font-display text-2xl font-bold text-magenta">🏆 MATCHY MATCHY CHAMPION 🏆</p>
+          <div className="mt-4 flex justify-center"><Avatar name={st.me.name} photoUrl={st.me.photoUrl} size={96} ring="magenta" /></div>
+          <p className="mt-3 font-display text-5xl font-bold">{st.me.name}</p>
+          <p className="mt-2 text-xl">⭐ {st.me.matches} {st.me.matches === 1 ? 'MATCH' : 'MATCHES'} · Congratulations!</p>
         </div>
       ) : (
         <div className="sticker p-6 text-ink">
-          <p className="text-lg font-semibold">You finished</p>
-          <p className="font-display text-6xl font-extrabold">{st.me.rank ? <Medal rank={st.me.rank} /> : '—'}{st.me.rank && st.me.rank > 3 ? <span className="text-3xl">th</span> : null}</p>
-          <p className="mt-1 text-xl font-bold">with {st.me.score} {st.me.score === 1 ? 'match' : 'matches'}</p>
+          <p className="text-lg">You finished</p>
+          <p className="font-display text-6xl font-bold">{st.me.rank ? <Medal rank={st.me.rank} /> : '—'}{st.me.rank && st.me.rank > 3 ? <span className="text-3xl">th</span> : null}</p>
+          <p className="mt-1 text-xl">with {st.me.score} {st.me.score === 1 ? 'match' : 'matches'}</p>
           <p className="mt-2 text-ink-soft">{st.me.score > 0 ? `That's ${st.me.score} new ${st.me.score === 1 ? 'person' : 'people'} you talked to.` : 'Next round is yours!'}</p>
         </div>
       )}
       {top3.length > 0 && (
-        <div className="rounded-[24px] bg-white/10 p-4 text-left text-ink">
-          <p className="mb-3 font-display text-lg font-bold text-white">Top players</p>
-          <LeaderList entries={st.leaderboard!.slice(0, 10)} highlight={st.me.id} />
+        <div className="rounded-[24px] bg-white/10 p-4 text-left">
+          <p className="mb-3 font-display text-lg font-bold">Top players</p>
+          <LeaderList entries={st.leaderboard!.slice(0, 10)} highlight={st.me.id} dark />
         </div>
       )}
       <Link to={`/results/${st.session.code}`} className="btn-primary">See full results</Link>

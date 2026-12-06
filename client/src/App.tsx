@@ -30,8 +30,8 @@ export default function App() {
       <Route path="/admin/games/:id/projector" element={<RequireAdmin><Projector /></RequireAdmin>} />
       <Route path="/admin/shapes" element={<RequireAdmin><Shapes /></RequireAdmin>} />
       <Route path="*" element={
-        <main className="grid min-h-dvh place-items-center bg-grape p-6 text-center text-white">
-          <div className="space-y-4"><h1 className="text-4xl font-extrabold">This page went looking for its match.</h1><Link className="btn-primary" to="/">Go to the start</Link></div>
+        <main className="grid min-h-dvh place-items-center bg-magenta p-6 text-center text-white">
+          <div className="space-y-4"><h1 className="text-4xl">This page went looking for its match.</h1><Link className="btn-primary" to="/">Go to the start</Link></div>
         </main>
       } />
     </Routes>

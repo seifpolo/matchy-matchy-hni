@@ -17,7 +17,15 @@ export function useSocket(auth: Record<string, string> | null, handlers: Record<
 
   useEffect(() => {
     if (!auth) return;
-    const s = io({ path: '/socket.io', auth, withCredentials: true, reconnectionDelayMax: 4000 });
+    // WebSocket first (required when hosted on Vercel, faster everywhere). On Railway, if a venue's
+    // network blocks WebSockets, Socket.IO falls back to HTTP long-polling automatically.
+    // Set VITE_WEBSOCKET_ONLY=true for Vercel builds: long-polling cannot work across Vercel instances.
+    const wsOnly = import.meta.env.VITE_WEBSOCKET_ONLY === 'true';
+    const s = io({
+      path: '/socket.io', auth, withCredentials: true, reconnectionDelayMax: 4000,
+      transports: wsOnly ? ['websocket'] : ['websocket', 'polling'],
+      tryAllTransports: !wsOnly,
+    });
     sockRef.current = s;
     s.on('connect', () => setConn('online'));
     s.on('disconnect', () => setConn('offline'));

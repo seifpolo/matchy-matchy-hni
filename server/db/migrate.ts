@@ -31,18 +31,42 @@ export async function migrate(db: Db): Promise<string[]> {
 }
 
 /** Insert built-in pairs that are not yet in the database. Never overwrites admin edits. */
+/**
+ * Bring the built-in library into the database.
+ *  - New pairs are inserted (only if neither shape already belongs to another active pair).
+ *  - Built-in shapes get the library's current name and icon (v2 made several icons clearer).
+ *  - Never re-enables a pair a facilitator switched off, never touches facilitator-made pairs.
+ * Returns the number of NEW pairs inserted.
+ */
 export async function seedShapes(db: Db): Promise<number> {
   const pairs = validateLibrary();
+  // Fast path for every normal boot (and for serverless cold starts): nothing to do.
+  const have = await db.query(
+    `SELECT count(*)::int n FROM shape_pairs p JOIN shapes a ON a.id=p.shape_a_id JOIN shapes b ON b.id=p.shape_b_id
+      WHERE p.id = ANY($1::text[]) AND a.icon IS NOT DISTINCT FROM ($2::jsonb ->> a.id) AND b.icon IS NOT DISTINCT FROM ($2::jsonb ->> b.id)`,
+    [pairs.map((p) => p.id), JSON.stringify(Object.fromEntries(pairs.flatMap((p) => [[p.a.id, p.a.icon], [p.b.id, p.b.icon]])))]);
+  if (have.rows[0].n === pairs.length) return 0;
+
   let inserted = 0;
   await withTx(db, async (tx) => {
     await tx.query('SELECT pg_advisory_xact_lock(727275)');
     for (const p of pairs) {
+      const existing = await tx.query('SELECT 1 FROM shape_pairs WHERE id=$1', [p.id]);
+      if (existing.rowCount) {
+        // Pair already installed: refresh the built-in names/icons only.
+        for (const s of [p.a, p.b]) await tx.query('UPDATE shapes SET name=$2, icon=$3 WHERE id=$1', [s.id, s.name, s.icon]);
+        continue;
+      }
       const exists = await tx.query(
         'SELECT 1 FROM shape_pair_members WHERE shape_id = ANY($1::text[])', [[p.a.id, p.b.id]]);
-      if (exists.rowCount) continue; // already present (or conflicts with an admin-created pair) — skip
+      if (exists.rowCount) {
+        console.warn(`[seed] skipped ${p.a.name} ↔ ${p.b.name}: one of these shapes already belongs to another pair`);
+        continue;
+      }
       for (const s of [p.a, p.b]) {
         await tx.query(
-          `INSERT INTO shapes(id, name, icon) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING`, [s.id, s.name, s.icon]);
+          `INSERT INTO shapes(id, name, icon) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, icon=EXCLUDED.icon`,
+          [s.id, s.name, s.icon]);
       }
       await tx.query(
         `INSERT INTO shape_pairs(id, category, shape_a_id, shape_b_id, is_builtin) VALUES ($1,$2,$3,$4,true)`,

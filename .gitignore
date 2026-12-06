@@ -12,3 +12,6 @@ pg_hba.conf
 
 # Local backup files
 Dockerfile.backup
+
+# Vercel CLI folder (only if you deploy to Vercel)
+.vercel

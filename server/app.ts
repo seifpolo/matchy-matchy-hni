@@ -36,7 +36,7 @@ export async function createApp(opts: { databaseUrl?: string; game?: GameOptions
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     next();
   });
-  app.use('/api', buildApi(game, auth, { secureCookies: cfg.isProd }));
+  app.use('/api', buildApi(game, auth, { secureCookies: cfg.isProd, cronSecret: cfg.cronSecret }));
 
   if (opts.serveClient !== false) {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +51,10 @@ export async function createApp(opts: { databaseUrl?: string; game?: GameOptions
 
   const http = createServer(app);
   const hub = new RealtimeHub(http, game, auth);
+  if (cfg.redisUrl) {
+    await hub.useRedis(cfg.redisUrl);
+    console.log('[realtime] Redis adapter enabled (multi-instance mode)');
+  }
   game.bus = hub;
   await game.loadTimers();
 

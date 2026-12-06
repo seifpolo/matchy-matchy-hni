@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../../lib/api';
 import { useSocket } from '../../lib/socket';
 import type { AdminSnapshot } from '../../lib/types';
-import { Logo, Spinner } from '../../components/ui';
+import { HniLogo, Logo, Spinner } from '../../components/ui';
 
 export function RequireAdmin({ children }: { children: ReactNode }) {
   const nav = useNavigate();
@@ -18,24 +18,28 @@ export function RequireAdmin({ children }: { children: ReactNode }) {
 
 export function AdminShell({ children, title, actions }: { children: ReactNode; title?: ReactNode; actions?: ReactNode }) {
   const nav = useNavigate();
-  const link = ({ isActive }: { isActive: boolean }) => `rounded-xl px-3 py-2 font-semibold ${isActive ? 'bg-ink text-white' : 'text-ink hover:bg-ink/5'}`;
+  const link = ({ isActive }: { isActive: boolean }) => `rounded-full px-4 py-2 ${isActive ? 'bg-magenta text-white' : 'text-ink hover:bg-magenta-tint'}`;
   return (
     <div className="min-h-dvh bg-mist">
-      <header className="border-b-2 border-ink/10 bg-paper">
+      <header className="bg-paper shadow-card">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-4 px-6 py-3">
-          <Link to="/admin" aria-label="Game control center"><Logo size="sm" /></Link>
+          <Link to="/admin" aria-label="Game control center" className="flex items-center gap-4">
+            <HniLogo height={34} />
+            <span className="h-8 w-px bg-ink/15" aria-hidden />
+            <Logo size="sm" />
+          </Link>
           <nav className="flex gap-1" aria-label="Admin">
             <NavLink to="/admin" end className={link}>Games</NavLink>
             <NavLink to="/admin/shapes" className={link}>Shape library</NavLink>
           </nav>
-          <button className="ml-auto text-sm font-semibold text-ink-soft underline underline-offset-4"
+          <button className="ml-auto text-base text-ink-soft underline underline-offset-4"
             onClick={async () => { await api('/admin/logout', { body: {} }).catch(() => {}); nav('/admin/login'); }}>Sign out</button>
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-6 py-8">
         {(title || actions) && (
           <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-            {title && <h1 className="text-3xl font-extrabold">{title}</h1>}
+            {title && <h1 className="text-3xl font-bold">{title}</h1>}
             {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
           </div>
         )}

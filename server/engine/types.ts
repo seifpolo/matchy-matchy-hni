@@ -35,11 +35,12 @@ export interface LeaderEntry {
   score: number;
   matches: number;
   reachedAt: number;
+  photoUrl?: string | null;
 }
 
 export interface ParticipantState {
   session: PublicSession;
-  me: { id: string; name: string; code: string; score: number; matches: number; rank: number | null };
+  me: { id: string; name: string; code: string; score: number; matches: number; rank: number | null; photoUrl: string | null };
   assignment: null | { id: string; version: number; shape: ShapeView; assignedAt: number; hintAvailableAt: number | null; reason: string };
   leaderboard: LeaderEntry[] | null;
 }
@@ -56,8 +57,14 @@ export interface MatchResult {
   points?: number;
   score?: number;
   partnerName?: string;
+  partnerPhotoUrl?: string | null;
   retryAfterMs?: number;
 }
+
+export type HintResult =
+  | { status: 'partner'; assignmentId: string; partner: { name: string; photoUrl: string | null }; message: string }
+  | { status: 'none' | 'off' | 'unavailable'; assignmentId: string | null; message: string }
+  | { status: 'locked'; assignmentId: string; availableAt: number; message: string };
 
 export interface Broadcaster {
   participantState(pid: string, state: ParticipantState): void;

@@ -15,15 +15,15 @@ export default function LeaderboardPage() {
       <div className="panel overflow-x-auto">
         <table className="w-full text-left">
           <thead className="border-b-2 border-ink/10 text-sm text-ink-soft">
-            <tr><th className="px-5 py-3 font-semibold">Rank</th><th className="px-5 py-3 font-semibold">Participant</th><th className="px-5 py-3 font-semibold">Code</th><th className="px-5 py-3 text-right font-semibold">Score</th><th className="px-5 py-3 text-right font-semibold">Reached score at</th></tr>
+            <tr><th className="px-5 py-3">Rank</th><th className="px-5 py-3">Participant</th><th className="px-5 py-3">Code</th><th className="px-5 py-3 text-right">Score</th><th className="px-5 py-3 text-right">Reached score at</th></tr>
           </thead>
           <tbody>
             {snap.leaderboard.map((e) => (
               <tr key={e.participantId} className="border-b border-ink/5 last:border-0">
                 <td className="px-5 py-2.5 font-display text-lg font-bold"><Medal rank={e.rank} /></td>
-                <td className="px-5 py-2.5 font-semibold">{e.name}</td>
+                <td className="px-5 py-2.5">{e.name}</td>
                 <td className="px-5 py-2.5 font-display tracking-widest text-ink-soft">{e.code}</td>
-                <td className="px-5 py-2.5 text-right font-display text-lg font-extrabold tabular-nums">{e.score}</td>
+                <td className="px-5 py-2.5 text-right font-display text-lg font-bold tabular-nums">{e.score}</td>
                 <td className="px-5 py-2.5 text-right tabular-nums text-ink-soft">{e.score ? new Date(e.reachedAt).toLocaleTimeString() : '—'}</td>
               </tr>
             ))}
